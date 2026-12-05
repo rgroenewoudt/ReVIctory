@@ -84,12 +84,15 @@ impl FsrPreset {
         }
     }
 
-    /// [`FsrPreset::render_scale`], or with `VICTORY_FFX_RENDER_ALIGN`
-    /// (`victory_loader::resolution::render_align`) the nearest under it whose
-    /// scene has both sides multiples of the alignment, so that the title binds
-    /// its cloud pass's compute programs (MiniVI `4079343`).
+    /// [`FsrPreset::render_scale`], at most [`max_scene_scale`], or with
+    /// `VICTORY_FFX_RENDER_ALIGN` (`victory_loader::resolution::render_align`)
+    /// the nearest under it whose scene has both sides multiples of the
+    /// alignment, so that the title binds its cloud pass's compute programs
+    /// (MiniVI `4079343`).
     pub(super) fn scale_for(self, output: [u32; 2]) -> f32 {
-        victory_loader::resolution::aligned_scale(self.render_scale(), output, victory_loader::resolution::render_align())
+        let own = self.render_scale();
+        let scale = if scene_fits(own, output) { own } else { max_scene_scale(output) };
+        victory_loader::resolution::aligned_scale(scale, output, victory_loader::resolution::render_align())
     }
 
     /// The size the scene is drawn at for an output of `output`: the title's
@@ -104,6 +107,30 @@ impl FsrPreset {
     pub(super) fn stock_render_size_for(self, output: [u32; 2]) -> [u32; 2] {
         victory_loader::resolution::sizes(self.render_scale(), output)
     }
+}
+
+/// The most pixels of a scene the title draws behind the PC upscaler:
+/// 2560x1440, 2/3 of the Series X 4K output. The title's memory pools are
+/// made for scenes up to this size: a 3440x1440 scene (native at 3440x1440)
+/// filled Heap 2 (`int3` at +0x2219650) and, with Heap 2 made larger, the
+/// transient render-target pool (`int3` at +0x2473e88).
+const MAX_SCENE_PIXELS: u64 = 2560 * 1440;
+
+/// Whether the scene at `scale` for `output` has at most [`MAX_SCENE_PIXELS`].
+fn scene_fits(scale: f32, output: [u32; 2]) -> bool {
+    let [w, h] = victory_loader::resolution::sizes(scale, output);
+    u64::from(w) * u64::from(h) <= MAX_SCENE_PIXELS
+}
+
+/// A scale whose scene for `output` has at most [`MAX_SCENE_PIXELS`], as
+/// near it as single precision gives.
+fn max_scene_scale(output: [u32; 2]) -> f32 {
+    let pixels = output[0] as f64 * output[1] as f64;
+    let mut scale = (MAX_SCENE_PIXELS as f64 / pixels).sqrt().min(1.0) as f32;
+    while !scene_fits(scale, output) {
+        scale = f32::from_bits(scale.to_bits() - 1);
+    }
+    scale
 }
 
 pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset, output: [u32; 2]) -> Result<()> {
@@ -137,6 +164,16 @@ pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset, outpu
     // already: at 2/3 of 2560x1440 the title drew 1706x960 and its cloud pass
     // was never bound (MiniVI `4079343`).
     let scale = preset.scale_for(output);
+    if !scene_fits(preset.render_scale(), output) {
+        tracing::info!(
+            preset = preset.name(),
+            own_scale = preset.render_scale(),
+            scale,
+            output = ?output,
+            render = ?preset.render_size_for(output),
+            "PC upscaler: the preset's scene has more pixels than the title's memory pools are made for (2560x1440); drawn at fewer"
+        );
+    }
     if preset != FsrPreset::Quality || scale != preset.render_scale() {
         ensure!(
             *field::<10>(image, NATIVE_LOAD)?
@@ -242,13 +279,42 @@ mod tests {
             (FsrPreset::Quality, uhd),
             (FsrPreset::Quality, fhd),
             (FsrPreset::Performance, qhd),
-            (FsrPreset::Native, uhd),
+            (FsrPreset::Native, qhd),
         ] {
             let own = sizes(preset.render_scale(), output);
             if own.iter().all(|s| s % align.max(2) == 0) {
                 assert_eq!(preset.scale_for(output), preset.render_scale(), "{preset:?} {output:?}");
             }
         }
+    }
+
+    /// No scene has more pixels than 2560x1440; a preset whose scene fits
+    /// keeps its own scale (quality at 4K is 2560x1440 exactly).
+    #[test]
+    fn scenes_stay_within_the_titles_pools() {
+        let pixels = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
+        for output in [[3840, 2160], [3440, 1440], [5120, 2160], [5120, 1440], [2560, 1440], [1920, 1080]] {
+            for preset in [
+                FsrPreset::Native,
+                FsrPreset::Quality,
+                FsrPreset::Balanced,
+                FsrPreset::Performance,
+                FsrPreset::UltraPerformance,
+            ] {
+                let scene = preset.render_size_for(output);
+                assert!(pixels(scene) <= MAX_SCENE_PIXELS, "{preset:?} {output:?}: {scene:?}");
+                if scene_fits(preset.render_scale(), output) {
+                    assert!(preset.scale_for(output) <= preset.render_scale());
+                    assert!(preset.scale_for(output) >= preset.render_scale() * 0.85, "{preset:?} {output:?}");
+                } else {
+                    assert!(pixels(scene) as f64 >= MAX_SCENE_PIXELS as f64 * 0.85 * 0.85, "{preset:?} {output:?}: {scene:?}");
+                }
+            }
+        }
+        assert_eq!(FsrPreset::Quality.scale_for([3840, 2160]), 2.0 / 3.0);
+        assert_eq!(FsrPreset::Native.render_size_for([2560, 1440]), [2560, 1440]);
+        assert!(!scene_fits(FsrPreset::Native.render_scale(), [3440, 1440]));
+        assert!(!scene_fits(FsrPreset::Quality.render_scale(), [5120, 2160]));
     }
 
     #[test]
