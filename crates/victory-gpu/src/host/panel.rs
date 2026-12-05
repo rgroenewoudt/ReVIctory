@@ -373,7 +373,7 @@ pub(super) struct Panel {
     failed: bool,
     /// The last frame's meshes, at that scale and for that size.
     primitives: Vec<ClippedPrimitive>,
-    drawn_for: (f32, (u32, u32), bool, bool, bool, bool, bool),
+    drawn_for: (f32, (u32, u32), bool, bool, bool, bool, bool, bool),
     speedo_seq: u64,
     speedo_metric: bool,
     menu: MenuState,
@@ -418,6 +418,7 @@ impl Panel {
             || overlay::hud_shown()
             || overlay::speedo_shown()
             || banner_on
+            || overlay::achievement_shown()
             || rec_mark().is_some();
         if !shown {
             self.primitives.clear();
@@ -446,7 +447,7 @@ impl Panel {
             painter: None,
             failed: false,
             primitives: Vec::new(),
-            drawn_for: (0.0, (0, 0), false, false, false, false, false),
+            drawn_for: (0.0, (0, 0), false, false, false, false, false, false),
             speedo_seq: 0,
             speedo_metric: false,
             menu: MenuState::default(),
@@ -673,6 +674,7 @@ impl Panel {
         hud: bool,
         speedo: bool,
         speedo_metric: bool,
+        toast: bool,
     ) {
         let ctx = self.ctx.get_or_insert_with(|| {
             let ctx = egui::Context::default();
@@ -715,6 +717,9 @@ impl Panel {
             }
             if let Some(text) = mark {
                 ui::rec_mark(ctx, text);
+            }
+            if toast {
+                ui::achievement_toast(ctx);
             }
             if menu && !picker && !ui::menu(ctx, stats, state, ambient_on, actions) {
                 closed = true;
@@ -787,11 +792,14 @@ impl Panel {
     ) -> bool {
         let back = target;
         self.last_size = (width, height);
-        let (menu, picker, hud, speedo) = (
+        let (menu, picker, hud, speedo, toast) = (
             overlay::menu_open(),
             overlay::picker::is_open(),
             overlay::hud_shown(),
             overlay::speedo_shown(),
+            // Not over the menu: the drawer has the picture's side and the
+            // pointer, and the card would cover it.
+            overlay::achievement_shown() && !overlay::menu_open() && !overlay::picker::is_open(),
         );
         if !self.showing() {
             return false;
@@ -814,7 +822,7 @@ impl Panel {
         }
         let pixels_per_point = overlay::pixels_per_point(height, crate::live::OVERLAY_SCALE.get());
         let banner_visible = self.compile_banner.snapshot.is_some();
-        let drawn_for = (pixels_per_point, (width, height), menu, picker, hud, speedo, banner_visible);
+        let drawn_for = (pixels_per_point, (width, height), menu, picker, hud, speedo, banner_visible, toast);
         let speedo_seq = if speedo { overlay::feed::vehicle_telemetry_seq() } else { 0 };
         let speedo_metric = overlay::speedo_metric();
         let speedo_dirty = speedo && (speedo_seq != self.speedo_seq || speedo_metric != self.speedo_metric);
@@ -832,7 +840,7 @@ impl Panel {
             self.mark = mark;
             self.speedo_seq = speedo_seq;
             self.speedo_metric = speedo_metric;
-            self.run(host, list, (width, height), pixels_per_point, menu, picker, hud, speedo, speedo_metric);
+            self.run(host, list, (width, height), pixels_per_point, menu, picker, hud, speedo, speedo_metric, toast);
             self.drawn_for = drawn_for;
         }
         for action in std::mem::take(&mut self.actions) {
