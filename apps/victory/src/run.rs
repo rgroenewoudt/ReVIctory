@@ -8,37 +8,6 @@ use crate::{Console, Unimplemented};
 #[path = "fsr_4k.rs"]
 mod fsr_4k;
 
-#[cfg(any(windows, test))]
-const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
-
-#[cfg(any(windows, test))]
-fn skip_cpu_check(value: Option<&str>) -> bool {
-    value == Some("1")
-}
-
-#[cfg(any(windows, test))]
-fn check_cpu_features_with(has_avx2: bool, skip_env: Option<&str>) -> Result<()> {
-    if has_avx2 || skip_cpu_check(skip_env) {
-        return Ok(());
-    }
-    anyhow::bail!(
-        "this CPU does not support AVX2, which Xbox Series titles require; \
-         set {SKIP_CPU_CHECK_ENV}=1 to bypass this check (for example under CPU emulation such as Intel SDE)"
-    );
-}
-
-/// Pre-flight check before executing title code: Xbox Series binaries are
-/// compiled for Zen 2 and require AVX2.
-#[cfg(windows)]
-fn check_cpu_features() -> Result<()> {
-    #[cfg(target_arch = "x86_64")]
-    let has_avx2 = std::arch::is_x86_feature_detected!("avx2");
-    #[cfg(not(target_arch = "x86_64"))]
-    let has_avx2 = true;
-    let skip = std::env::var(SKIP_CPU_CHECK_ENV).ok();
-    check_cpu_features_with(has_avx2, skip.as_deref())
-}
-
 /// The largest output size of a Series S run, the console's own (it draws
 /// 1280x720 and upscales to this). The title's Series S memory pools hold
 /// no larger pictures: runs at 3840x2160, 2560x1440 and 2560x1080 died
@@ -172,7 +141,6 @@ pub fn run(
     use victory_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
     if execute {
-        check_cpu_features()?;
         // Before anything else lands below 4 GiB: room for the title's
         // 32-bit graphics heap (`VICTORY_LOW_WINDOW_MB`).
         victory_hle::modules::xmem::reserve_low_window();
@@ -1056,45 +1024,6 @@ mod tests {
         });
         other.join().unwrap();
         assert_eq!(*order.lock().unwrap(), [1, 2]);
-    }
-
-    #[test]
-    fn cpu_feature_check_matches_host() {
-        let skip = std::env::var(super::SKIP_CPU_CHECK_ENV).ok();
-        #[cfg(target_arch = "x86_64")]
-        let expected_ok =
-            std::arch::is_x86_feature_detected!("avx2") || skip.as_deref() == Some("1");
-        #[cfg(not(target_arch = "x86_64"))]
-        let expected_ok = true;
-        assert_eq!(super::check_cpu_features().is_ok(), expected_ok);
-    }
-}
-
-#[cfg(test)]
-mod cpu_check_tests {
-    use super::{SKIP_CPU_CHECK_ENV, check_cpu_features_with};
-
-    #[test]
-    fn avx2_present_passes() {
-        assert!(check_cpu_features_with(true, None).is_ok());
-        assert!(check_cpu_features_with(true, Some("0")).is_ok());
-        assert!(check_cpu_features_with(true, Some("1")).is_ok());
-    }
-
-    #[test]
-    fn avx2_missing_fails_with_clear_error() {
-        for skip in [None, Some(""), Some("0"), Some("true")] {
-            let err = check_cpu_features_with(false, skip).unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("AVX2"), "unexpected error: {msg}");
-            assert!(msg.contains("Xbox Series"), "unexpected error: {msg}");
-            assert!(msg.contains(SKIP_CPU_CHECK_ENV), "unexpected error: {msg}");
-        }
-    }
-
-    #[test]
-    fn skip_env_var_bypasses_missing_avx2() {
-        assert!(check_cpu_features_with(false, Some("1")).is_ok());
     }
 }
 

@@ -6,6 +6,7 @@
 mod census;
 #[cfg(windows)]
 mod discord;
+mod cpu;
 mod inspect;
 #[cfg(windows)]
 mod launcher;
@@ -368,6 +369,8 @@ fn parse_jobs(value: &str) -> Result<usize, &'static str> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    cpu::require()?;
     #[cfg(windows)]
     let agility_local = agility::init();
     victory_core::logging::init("info");
