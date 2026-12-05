@@ -166,6 +166,8 @@ pub(super) struct Choices {
     pub prompts: usize,
     /// Enable the custom in-game phone YouTube app (`VICTORY_PHONE_YOUTUBE=1`, off by default).
     pub phone_youtube: bool,
+    /// Index of [`AUDIO_GAINS`] (`VICTORY_AUDIO_GAIN`).
+    pub audio_gain: usize,
     /// Active save profile name (`""` = built-in `"Default"` profile backed by
     /// the existing `<data>/<TitleId>/saves` folder).
     pub save_profile: String,
@@ -215,6 +217,14 @@ pub(super) const PROMPT_STYLES: [(&str, &str); 3] = [
     ("", "Xbox (Default)"),
     ("playstation", "PlayStation"),
     ("keyboard", "Keyboard"),
+];
+/// Saved keys (`VICTORY_AUDIO_GAIN` factors) and display labels for the audio boost.
+pub(super) const AUDIO_GAINS: [(&str, &str); 5] = [
+    ("", "100% (Default)"),
+    ("1.25", "125%"),
+    ("1.5", "150%"),
+    ("2", "200%"),
+    ("3", "300%"),
 ];
 
 /// Logical CPU count used to auto-scale worker threads.
@@ -269,6 +279,7 @@ impl Default for Choices {
             prepare: false,
             prompts: 0,
             phone_youtube: false,
+            audio_gain: 0,
             save_profile: String::new(),
             extra: String::new(),
         }
@@ -427,6 +438,11 @@ impl Choices {
             c.prompts = pos;
         }
         c.phone_youtube = on("phone_youtube", c.phone_youtube);
+        if let Some(key) = own.get("audio_gain")
+            && let Some(pos) = AUDIO_GAINS.iter().position(|(k, _)| k == key)
+        {
+            c.audio_gain = pos;
+        }
         c.save_profile = own.get("save_profile").cloned().unwrap_or_default();
         if let Some(profile) = menu.get("fsr_profile") {
             c.fsr = PROFILES.iter().position(|(k, _)| k == profile).unwrap_or(0);
@@ -449,6 +465,7 @@ impl Choices {
         };
         let threads = THREAD_PROFILES.get(self.threads).map_or("auto", |(k, _)| *k);
         let prompts = PROMPT_STYLES.get(self.prompts).map_or("", |(k, _)| *k);
+        let audio_gain = AUDIO_GAINS.get(self.audio_gain).map_or("", |(k, _)| *k);
         let all = [
             ("exe", self.exe.as_str()),
             ("dlss", bit(self.dlss)),
@@ -473,6 +490,7 @@ impl Choices {
             ("prepare", bit(self.prepare)),
             ("prompts", prompts),
             ("phone_youtube", bit(self.phone_youtube)),
+            ("audio_gain", audio_gain),
             ("save_profile", self.save_profile.as_str()),
             ("extra", self.extra.as_str()),
         ];
@@ -576,6 +594,11 @@ impl Choices {
         }
         if self.phone_youtube {
             set("VICTORY_PHONE_YOUTUBE", "1");
+        }
+        if let Some(&(key, _)) = AUDIO_GAINS.get(self.audio_gain)
+            && !key.is_empty()
+        {
+            set("VICTORY_AUDIO_GAIN", key);
         }
         let out_res = self.output.trim();
         if !out_res.is_empty() && !out_res.eq_ignore_ascii_case("3840x2160") {
@@ -710,6 +733,7 @@ mod tests {
             prepare: true,
             prompts: 1,
             phone_youtube: true,
+            audio_gain: 3,
             save_profile: "Testing".into(),
             extra: "VICTORY_A=1; VICTORY_B=2=3".into(),
         };
@@ -839,6 +863,10 @@ mod tests {
         assert_eq!(ps["VICTORY_PROMPTS"], "playstation");
         let kb = Choices { prompts: 2, ..Choices::default() }.settings(false);
         assert_eq!(kb["VICTORY_PROMPTS"], "keyboard");
+        // Audio boost sets VICTORY_AUDIO_GAIN to its factor (unset at 100%).
+        assert!(!s.contains_key("VICTORY_AUDIO_GAIN"));
+        let loud = Choices { audio_gain: 2, ..Choices::default() }.settings(false);
+        assert_eq!(loud["VICTORY_AUDIO_GAIN"], "1.5");
         // Series S mode keeps the PC upscaler and frame generation, at the console's own output size.
         let ss = Choices { series_s: true, fsr: 1, framegen: true, ..Choices::default() }.settings(false);
         assert_eq!((ss["VICTORY_FSR_4K"].as_str(), ss["VICTORY_FSR_FRAMEGEN"].as_str()), ("quality", "1"));
