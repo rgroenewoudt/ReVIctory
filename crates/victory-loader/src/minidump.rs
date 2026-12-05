@@ -274,20 +274,36 @@ mod tests {
         assert!(!stall.tick(8, s(200)));
     }
 
+    /// Writes a dump of its own process when run by [`a_dump_of_this_process_is_written_with_its_threads`]:
+    /// alone in its process, as a dump waits for each thread that holds the loader lock.
+    #[test]
+    fn dump_child() {
+        let Some(dir) = std::env::var_os("VICTORY_DUMP_TEST_DIR") else {
+            return;
+        };
+        let blocked = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let other = blocked.clone();
+        let waiter = std::thread::spawn(move || other.wait());
+        // SAFETY: no exception.
+        unsafe { write_to(dir.as_ref(), "test", Kind::Normal, std::ptr::null()) }
+            .expect("dump written");
+        blocked.wait();
+        waiter.join().unwrap();
+    }
+
     #[test]
     fn a_dump_of_this_process_is_written_with_its_threads() {
         // A dump suspends every thread: no test may be in `LoadLibraryEx`
         // then (it would hold the loader lock the dump needs).
         let _quiet_loads = crate::TEST_LOAD_LOCK.write().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
-        let blocked = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let other = blocked.clone();
-        let waiter = std::thread::spawn(move || other.wait());
-        // SAFETY: no exception.
-        let path = unsafe { write_to(dir.path(), "test", Kind::Normal, std::ptr::null()) }
-            .expect("dump written");
-        blocked.wait();
-        waiter.join().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "minidump::tests::dump_child", "--nocapture"])
+            .env("VICTORY_DUMP_TEST_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let path = std::fs::read_dir(dir.path()).unwrap().next().expect("a dump").unwrap().path();
         assert!(path.file_name().unwrap().to_string_lossy().ends_with("-test.dmp"));
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..4], b"MDMP");
