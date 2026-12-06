@@ -235,6 +235,9 @@ fn workers() -> &'static [Mutex<Sender<Job>>] {
                     .name(format!("victory-apu-{i}"))
                     .spawn(move || {
                         raise_priority();
+                        // Windows' class for sound threads on top, when the
+                        // host has it (`audio_class`); reverted on exit.
+                        let _class = crate::audio_class::join();
                         while let Ok(job) = rx.recv() {
                             run(job);
                         }
