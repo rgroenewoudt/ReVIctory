@@ -6549,6 +6549,35 @@ impl State {
         out
     }
 
+    /// The title's velocity pass, whose 480-byte constant buffer holds the
+    /// camera FSR 4's ML generation wants (`crate::framegen::camera`):
+    /// identified by both of its shaders, then the buffer's address from
+    /// root table 1, descriptor 1. Called only for a 3-vertex, 1-instance
+    /// draw with the ML generator live.
+    fn record_framegen_camera(&self) {
+        let Some(pipeline) = self.graphics_pipeline() else {
+            return;
+        };
+        let camera = crate::framegen::camera::SHADER_HASHES;
+        let has = |hash: &str| pipeline.stages.iter().any(|s| s.shader.hash == hash);
+        if !has(camera[0]) || !has(camera[1]) {
+            return;
+        }
+        let Some(&Root::Table(table)) = self.roots_ref(false).get(1) else {
+            return;
+        };
+        let Some(handle) = table.checked_add(8 * 4) else {
+            return;
+        };
+        let Some(View::Constant(address, size)) = crate::descriptor::checked_view(handle) else {
+            return;
+        };
+        let Some(viewport) = self.viewports.first() else {
+            return;
+        };
+        crate::framegen::camera::record(address, size, [viewport.Width, viewport.Height]);
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -6587,6 +6616,11 @@ impl State {
                     // generation's HUD-less picture is taken right before it.
                     if vertices == 3 && instances == 1 {
                         self.before_ui_composite(list, p);
+                    }
+                    // The velocity pass is a fullscreen triangle too: its camera
+                    // goes to FSR 4's ML generation (`crate::framegen::camera`).
+                    if count == 3 && instances == 1 && crate::framegen::wanted_camera() {
+                        self.record_framegen_camera();
                     }
                     // SAFETY: an open list with everything set.
                     unsafe {
